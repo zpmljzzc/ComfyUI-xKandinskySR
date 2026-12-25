@@ -21,7 +21,7 @@ The node pack is self-contained and does not depend on the official `kandinsky-i
 | `xKandinskySR · 加载图像` | Load a single image from ComfyUI's `input` folder (native upload widget). |
 | `xKandinskySR · 加载文件夹` | Load every image in a folder as a list; each item keeps its original size. |
 | `xKandinskySR · 加载模型(本地)` | Load a local BF16 or GGUF bundle from `models/xkandinsky_sr/`. |
-| `xKandinskySR · Upscale` | Upscale an image with `scale`, `creativity` and `alpha_mode`. |
+| `xKandinskySR · Upscale` | Upscale an image with `scale` and `creativity`. |
 
 Category in the node menu: `xKandinskySR`.
 
@@ -143,7 +143,7 @@ Useful options on the folder loader:
 
 - `image_load_cap` — `0` means all images; set `N` to process only the first `N`.
 - `start_index` — skip the first N sorted files.
-- `load_always` — force a reload even when the folder contents are unchanged (by default the loader re-runs only when the file list changes).
+- `load_always` — force a reload even when the folder contents are unchanged (by default the loader re-runs only when the file list, timestamps or sizes change).
 
 ## Node Parameters
 
@@ -160,13 +160,13 @@ Useful options on the folder loader:
 |---|---|
 | `scale` | `x1`, `x2`, `x4` — exact output size is `height × factor` and `width × factor`. |
 | `creativity` | `0`–`8`, default `4`. Lower values stay closer to the source pixels; higher values let the model invent more detail. Raise it when the result looks too smooth, lower it when it drifts from the original. |
-| `alpha_mode` | Only relevant when the input actually has 4 channels. `discard` (default) drops alpha, `white` / `black` composite onto that background. The bundled loaders convert to RGB on the way in, so this option has no effect in the built-in chain — it exists so 4-channel input from other nodes does not crash the run. |
 
 ## Notes
 
 - **Dependencies**: `torch`, `diffusers`, `transformers`, `accelerate`, `numpy` and `Pillow` ship with ComfyUI; `gguf` and `omegaconf` may need installing. Do not install the upstream `kandinsky-image-sr` wheel — it pins `huggingface-hub<2` and would silently downgrade an existing 2.x install. This pack sets a lower bound only, and 2.5.0 is verified working. The inference core is already vendored under `xk_runtime/`.
 - **bf16 support is required** for the BF16 bundle. On GPUs without native bf16, use the GGUF bundle instead.
 - **VRAM**: `x2` is comfortable on 8 GB. `x4` on large inputs allocates considerably more; if you hit an OOM, drop to `x2`, process in smaller batches, or switch to the Q8_0 GGUF.
+- **8 GB startup**: add `--disable-cuda-malloc` to `run_nvidia_gpu.bat` (after `ComfyUI\main.py`). ComfyUI 0.49 enables `cudaMallocAsync` by default; with this pack's ~4.2 GB GGUF + VAE on an 8 GB card, pool trimming causes `[cudaMallocAsync] recovered from an allocation failure` warnings and 2x run-time swings. The native allocator removes both.
 - **Cached runs**: ComfyUI caches execution results in memory. Re-running with identical inputs finishes in a fraction of a second and produces no new output — that is a cache hit, not a failure. Change any input, or restart ComfyUI, to force real work.
 - **Cancelling** is supported at node level and inside the pipeline's tile loops, so a cancel takes effect promptly even on large batches.
 

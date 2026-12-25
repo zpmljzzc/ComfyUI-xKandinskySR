@@ -99,6 +99,16 @@ def load_local_pipeline(
             ggufs = sorted(bundle.glob("*.gguf"))
             if not ggufs:
                 raise FileNotFoundError(f"no .gguf file found in bundle directory: {bundle}")
+            if len(ggufs) > 1:
+                # Never silently pick one: different GGUF files may be different
+                # models/scales, and the node's model dropdown only selects a
+                # bundle directory, not a specific weight file.
+                names = ", ".join(g.name for g in ggufs)
+                raise ValueError(
+                    f"bundle {bundle.name} contains {len(ggufs)} .gguf files: {names}. "
+                    "One bundle must hold exactly one GGUF. Put each GGUF in its own "
+                    "bundle directory (with its own model_index.json, transformer/config.json and vae/)."
+                )
             weights = ggufs[0]
         else:
             weights = validate_gguf(path)

@@ -1,7 +1,7 @@
 [project]
 name = "xkandinsky-sr"
 description = "Fully local Kandinsky ImageSR 2.0 nodes for ComfyUI (BF16 and GGUF, no Hub access)."
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [{ name = "zpmljzzc" }]

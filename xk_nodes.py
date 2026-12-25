@@ -7,6 +7,7 @@ No Hugging Face Hub lookup at any point. Zero global side effects.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,6 @@ import comfy.model_management as model_management
 from .xk_loader import load_local_pipeline
 
 MODEL_TYPE = "XKANDINSKY_IMAGE_SR_MODEL"
-ALPHA_MODES = ["discard", "white", "black"]  # list, not tuple: ComfyUI requires list for dropdowns
 SCALES = ["x1", "x2", "x4"]
 VALID_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 
@@ -117,10 +117,17 @@ class LoadImageFolderLocal:
         if not folder.is_dir():
             return repr(directory)
         files = sorted(f for f in folder.iterdir() if f.suffix.lower() in VALID_EXTS)
-        state = (
-            directory, start_index, image_load_cap, len(files),
-            files[0].name if files else "", files[-1].name if files else "",
-        )
+        # Include every file's mtime+size: an in-place overwrite of a middle
+        # image keeps the count and first/last names identical, so those alone
+        # would wrongly hit the cache and return the stale result.
+        signature = []
+        for f in files:
+            try:
+                st = f.stat()
+                signature.append((f.name, st.st_mtime_ns, st.st_size))
+            except OSError:
+                pass
+        state = (directory, start_index, image_load_cap, tuple(signature))
         return repr(state)
 
     def load(self, directory, image_load_cap=0, start_index=0, load_always=False):
@@ -171,8 +178,13 @@ class LoadModelLocal:
             raise RuntimeError("CUDA is not available; choose cpu")
         device_obj = torch.device(device)
         if device_obj.type == "cuda":
-            # Free space for the new transformer + VAE, matching the official node.
-            model_management.free_memory(12 << 30, device_obj)
+            # Free room for the incoming transformer + VAE. The official node
+            # hardcodes 12 GiB, which on an 8 GiB card unconditionally evicts
+            # every other loaded model (it can never reach 12 GiB free). Ask
+            # for a fraction of the *actual* VRAM instead: ~60% covers the
+            # 4.2 GB GGUF + VAE on 8 GB, and scales up on larger cards.
+            vram = model_management.get_total_memory(device_obj)
+            model_management.free_memory(int(vram * 0.6), device_obj)
         model_type = _detect_model_type(model_path)
         pipe = load_local_pipeline(model_type, str(model_path), device)
         if model_type == "bf16":
@@ -193,15 +205,6 @@ class UpscaleLocal:
                 "image": ("IMAGE",),
                 "scale": (SCALES, {"default": "x4"}),
                 "creativity": ("INT", {"default": 4, "min": 0, "max": 8, "step": 1}),
-                "alpha_mode": (
-                    ALPHA_MODES,
-                    {
-                        "default": "discard",
-                        "tooltip": "仅在输入为 4 通道(RGBA)时生效。本包的加载节点会先转 RGB，"
-                        "所以在自带链路里此选项无效果；接核心 LoadImage 加载透明 PNG 时才会触发。"
-                        "纯 RGB 图保持 discard 即可。",
-                    },
-                ),
             }
         }
 
@@ -210,12 +213,28 @@ class UpscaleLocal:
     CATEGORY = "xKandinskySR"
 
     @torch.no_grad()
-    def upscale(self, model, image, scale, creativity, alpha_mode):
+    def upscale(self, model, image, scale, creativity):
+        # Start from a clean CUDA allocator. When other apps (browsers, games)
+        # pressure VRAM, PyTorch's cached-but-free blocks get fragmented and
+        # inference can stall on repeated cudaMalloc. One cache flush costs
+        # well under a second but removes that source of 3-min vs 5-min swings.
+        model_management.soft_empty_cache()
         pipe = model["pipe"]
         factor = {"x1": 1, "x2": 2, "x4": 4}[scale]
         results = []
-        for item in image.unbind(0):
+        count = image.shape[0]
+        for index, item in enumerate(image.unbind(0)):
+            # Each result is moved to CPU immediately and every CUDA scratch
+            # buffer is released between items. Peak VRAM is then one image,
+            # regardless of whether upstream delivered a list (executed once
+            # per item) or a batch (all items arrive in one call).
             model_management.throw_exception_if_processing_interrupted()
+            # Peak stats must target the model device, not the input tensor:
+            # upstream loaders hand us CPU tensors while inference runs on CUDA.
+            device = torch.device(model["device"])
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+            t0 = time.perf_counter()
             tensor = item.movedim(-1, 0)  # (H,W,C) -> (C,H,W)
             output = pipe(
                 tensor,
@@ -223,9 +242,25 @@ class UpscaleLocal:
                 creativity=creativity,
                 output_type="pt",
                 return_dict=True,
-                alpha_mode=alpha_mode,
             )
-            results.append(output.images.movedim(1, -1))  # (1,H',W',3)
+            results.append(output.images.movedim(1, -1).cpu())  # (1,H',W',3)
+            del output, tensor
+            elapsed = time.perf_counter() - t0
+            if device.type == "cuda":
+                peak_gib = torch.cuda.max_memory_allocated(device) / (1024 ** 3)
+                print(
+                    f"[xKandinskySR] image {index + 1}/{count}: {elapsed:.1f}s | "
+                    f"peak {peak_gib:.2f} GiB",
+                    flush=True,
+                )
+            else:
+                print(f"[xKandinskySR] image {index + 1}/{count}: {elapsed:.1f}s", flush=True)
+            # Flush only between images. Calling soft_empty_cache() (which does
+            # torch.cuda.synchronize()) after the *last* image can hang on the
+            # native allocator with GGUF pipelines; upstream ComfyUI already
+            # frees the model cache between prompts.
+            if index < count - 1:
+                model_management.soft_empty_cache()
         return (torch.cat(results, dim=0),)
 
 

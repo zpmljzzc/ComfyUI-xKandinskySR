@@ -48,15 +48,6 @@
             "name": "creativity"
           },
           "link": null
-        },
-        {
-          "localized_name": "alpha_mode",
-          "name": "alpha_mode",
-          "type": "COMBO",
-          "widget": {
-            "name": "alpha_mode"
-          },
-          "link": null
         }
       ],
       "outputs": [
@@ -79,13 +70,11 @@
       },
       "widgets_values": [
         "x2",
-        4,
-        "discard"
+        4
       ],
       "widgets_values_named": {
         "scale": "x2",
-        "creativity": 4,
-        "alpha_mode": "discard"
+        "creativity": 4
       }
     },
     {
